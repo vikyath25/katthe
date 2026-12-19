@@ -4,6 +4,8 @@ A real-time multiplayer web version of **Katthe** (also known as **Bhabhi**, **G
 
 Play with friends on the same Wi-Fi, or put it online so anyone can join from any network with a 5-character room code. Every player who goes safe earns a placement (1st, 2nd, 3rd…), the last one holding cards gets roasted as the **KATTHE** 🫏, and the table can even hop on an optional **voice chat**.
 
+**Play online:** **https://katthe-server.onrender.com** — a single Render service serves the game, realtime server and voice chat. It runs on Render's free plan, so the first load after a quiet spell can take 30–60 seconds while the instance wakes; the page retries automatically.
+
 ---
 
 ## Quick start
@@ -249,9 +251,9 @@ The frontend is already set up for this: it bundles its own Socket.io client, an
 
 ### Option B — Single-host deploy (simplest)
 
-You can also run the whole app on Render/Railway/Fly without Vercel:
+The live site is deployed this way: the public GitHub repo [`vikyath25/katthe`](https://github.com/vikyath25/katthe) is connected to the Render web service `katthe-server` (defined in `render.yaml`, Singapore region, free plan), which auto-deploys every push to `main`. The live URL is **https://katthe-server.onrender.com**. You can run the whole app the same way on Render/Railway/Fly without Vercel:
 
-- Build command: `npm install` · Start command: `npm start` · Health check: `/healthz`.
+- Build command: `npm ci --omit=dev` (or `npm install`) · Start command: `npm start` · Health check: `/healthz`.
 - Leave `SOCKET_URL` unset; `public/config.js` defaults to same-origin.
 - No CORS configuration is needed because everything is served from one origin.
 
