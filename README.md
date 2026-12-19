@@ -251,7 +251,7 @@ The frontend is already set up for this: it bundles its own Socket.io client, an
 
 ### Option B — Single-host deploy (simplest)
 
-The live site is deployed this way: the public GitHub repo [`vikyath25/katthe`](https://github.com/vikyath25/katthe) is connected to the Render web service `katthe-server` (defined in `render.yaml`, Singapore region, free plan), which auto-deploys every push to `main`. The live URL is **https://katthe-server.onrender.com**. You can run the whole app the same way on Render/Railway/Fly without Vercel:
+The live site is deployed this way: the public GitHub repo [`vikyath25/katthe`](https://github.com/vikyath25/katthe) is connected to the Render web service `katthe-server` (defined in `render.yaml`, Singapore region, free plan), built from `main` (trigger a redeploy with `render deploys create srv-dcjcha0n74is73bcbtug --confirm`). The live URL is **https://katthe-server.onrender.com**. You can run the whole app the same way on Render/Railway/Fly without Vercel:
 
 - Build command: `npm ci --omit=dev` (or `npm install`) · Start command: `npm start` · Health check: `/healthz`.
 - Leave `SOCKET_URL` unset; `public/config.js` defaults to same-origin.
