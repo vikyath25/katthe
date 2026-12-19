@@ -30,12 +30,33 @@ class GameEngine {
     this.pendingAsk = null; // { askerId, targetId, deadline } for the last-card request
     this.askDeadline = null;
     this.askUsedSeq = null; // turnSeq at which the current player already asked
+    // Set while a completed trick's final card is still on show to everyone.
+    // { kind: 'normal'|'tochoo', trickNumber, winnerId, throwerId, pickerId, resolveAt }
+    this.resolving = null;
     this.log = [];
     this._events = [];
   }
 
   static get ASK_TIMEOUT_MS() {
     return 15000;
+  }
+
+  /**
+   * How long the last card of a trick stays on the table before the trick is
+   * discarded / picked up. Overridable through the environment so tests can
+   * shrink the beat.
+   */
+  static _envMs(name, fallback) {
+    const raw = Number(process.env[name]);
+    return Number.isFinite(raw) && raw >= 0 ? raw : fallback;
+  }
+
+  static get TRICK_REVEAL_MS() {
+    return GameEngine._envMs('KATTHE_TRICK_REVEAL_MS', 1300);
+  }
+
+  static get TOCHOO_REVEAL_MS() {
+    return GameEngine._envMs('KATTHE_TOCHOO_REVEAL_MS', 1600);
   }
 
   get settings() {
@@ -93,6 +114,7 @@ class GameEngine {
     this.pendingAsk = null;
     this.askDeadline = null;
     this.askUsedSeq = null;
+    this.resolving = null;
     this.log = [];
     this._events = [];
 
@@ -154,6 +176,7 @@ class GameEngine {
 
   startTrick(leaderId, isFirst) {
     this.trickNumber += 1;
+    this.resolving = null;
 
     let leader = leaderId;
     const lp = this.playerById(leader);
@@ -203,6 +226,13 @@ class GameEngine {
   playCard(playerId, cardId, turnSeq) {
     if (this.phase !== 'playing') {
       return { ok: false, error: 'The game is not running.', code: 'NOT_PLAYING' };
+    }
+    if (this.resolving) {
+      return {
+        ok: false,
+        error: 'The trick is being settled \u2014 wait a moment.',
+        code: 'RESOLVING',
+      };
     }
     if (this.pendingAsk) {
       return {
@@ -298,15 +328,21 @@ class GameEngine {
         // continues and the pile is discarded at the end.
         this._event({ type: 'safeDiscard', playerId, suit: card.suit });
         if (this.trick.cards.length >= this.trick.expected.length) {
-          this.resolveNormal();
+          this.beginResolve({ kind: 'normal', winnerId: this.trick.dangerPlayerId });
         } else {
           this.advanceTurn(playerId);
         }
       } else {
-        this.resolveTochoo(playerId);
+        // A cut ends the trick, but the cutting card stays on show with the
+        // rest of the trick until the settle timer fires.
+        this.beginResolve({
+          kind: 'tochoo',
+          throwerId: playerId,
+          pickerId: this.trick.dangerPlayerId,
+        });
       }
     } else if (this.trick.cards.length >= this.trick.expected.length) {
-      this.resolveNormal();
+      this.beginResolve({ kind: 'normal', winnerId: this.trick.dangerPlayerId });
     } else {
       this.advanceTurn(playerId);
     }
@@ -314,9 +350,47 @@ class GameEngine {
     return { ok: true };
   }
 
+  /**
+   * Hold a completed trick on the table for a beat so every player (including
+   * the one who played the final card) sees the full trick before it is
+   * discarded or picked up. Normal play is paused until finishResolve() runs.
+   */
+  beginResolve({ kind, winnerId = null, throwerId = null, pickerId = null }) {
+    const delay = kind === 'tochoo'
+      ? GameEngine.TOCHOO_REVEAL_MS
+      : GameEngine.TRICK_REVEAL_MS;
+    this.resolving = {
+      kind,
+      trickNumber: this.trickNumber,
+      winnerId: kind === 'normal' ? winnerId : null,
+      throwerId: kind === 'tochoo' ? throwerId : null,
+      pickerId: kind === 'tochoo' ? pickerId : null,
+      resolveAt: Date.now() + delay,
+    };
+    this.turnPlayerId = null;
+    this.turnDeadline = null;
+    this.pendingAsk = null;
+    this.askDeadline = null;
+  }
+
+  /**
+   * Finish a held trick: discard it (normal) or hand the pile to the picker
+   * (Faahhhh!). Called by the room timer once resolveAt has passed.
+   */
+  finishResolve() {
+    if (this.phase !== 'playing' || !this.resolving) {
+      return { ok: false, error: 'No trick is settling.', code: 'NO_RESOLVE' };
+    }
+    const held = this.resolving;
+    this.resolving = null;
+    if (held.kind === 'tochoo') this.resolveTochoo(held.throwerId);
+    else this.resolveNormal();
+    return { ok: true, kind: held.kind };
+  }
+
   /** Pick and play a random legal card for a player (turn timer / host skip). */
   autoPlayCard(playerId) {
-    if (this.phase !== 'playing' || this.pendingAsk || this.turnPlayerId !== playerId) return null;
+    if (this.phase !== 'playing' || this.resolving || this.pendingAsk || this.turnPlayerId !== playerId) return null;
     const player = this.playerById(playerId);
     if (!player || player.safe || player.left || !player.hand.length) return null;
 
@@ -341,7 +415,7 @@ class GameEngine {
    * in seat order holds exactly one card, and no other ask is pending.
    */
   askTargetFor(askerId) {
-    if (this.phase !== 'playing' || this.pendingAsk) return null;
+    if (this.phase !== 'playing' || this.resolving || this.pendingAsk) return null;
     if (this.turnPlayerId !== askerId) return null;
     if (this.askUsedSeq === this.turnSeq) return null;
     const asker = this.playerById(askerId);
@@ -361,6 +435,13 @@ class GameEngine {
   askLastCard(askerId) {
     if (this.phase !== 'playing') {
       return { ok: false, error: 'The game is not running.', code: 'NOT_PLAYING' };
+    }
+    if (this.resolving) {
+      return {
+        ok: false,
+        error: 'The trick is being settled \u2014 wait a moment.',
+        code: 'RESOLVING',
+      };
     }
     const asker = this.playerById(askerId);
     if (!asker || asker.left) {
@@ -495,7 +576,7 @@ class GameEngine {
     }
 
     if (!next) {
-      this.resolveNormal();
+      this.beginResolve({ kind: 'normal', winnerId: this.trick.dangerPlayerId });
       return;
     }
 
@@ -517,6 +598,7 @@ class GameEngine {
   // --------------------------------------------------------------- resolution
 
   resolveNormal() {
+    this.resolving = null;
     const trick = this.trick;
     const winnerId = trick.dangerPlayerId;
     const discarded = trick.cards.length;
@@ -548,6 +630,7 @@ class GameEngine {
   }
 
   resolveTochoo(throwerId) {
+    this.resolving = null;
     const trick = this.trick;
     const pickerId = trick.dangerPlayerId;
     const picker = pickerId ? this.playerById(pickerId) : null;
@@ -633,6 +716,7 @@ class GameEngine {
     this.turnDeadline = null;
     this.pendingAsk = null;
     this.askDeadline = null;
+    this.resolving = null;
     this.turnSeq += 1;
     this.donkeyId = donkeyId || this.fallbackDonkey();
     const loser = this.playerById(this.donkeyId);
@@ -744,6 +828,15 @@ class GameEngine {
       return;
     }
 
+    if (this.resolving) {
+      // Someone walked out while the final card was still on show. Keep the
+      // pause going (the settle timer will finish it) and make sure the
+      // resolution does not point at the player who just left.
+      if (this.resolving.winnerId === playerId) this.resolving.winnerId = trick.dangerPlayerId;
+      if (this.resolving.pickerId === playerId) this.resolving.pickerId = trick.dangerPlayerId;
+      return;
+    }
+
     if (this.turnPlayerId === playerId) {
       const played = new Set(trick.cards.map((c) => c.playerId));
       let next = null;
@@ -773,13 +866,13 @@ class GameEngine {
           trickNumber: this.trickNumber,
         });
       } else if (trick.expected.length && trick.cards.length >= trick.expected.length) {
-        this.resolveNormal();
+        this.beginResolve({ kind: 'normal', winnerId: trick.dangerPlayerId });
       }
       return;
     }
 
     if (trick.expected.length && trick.cards.length >= trick.expected.length) {
-      this.resolveNormal();
+      this.beginResolve({ kind: 'normal', winnerId: trick.dangerPlayerId });
     } else if (!hadPlayed && trick.expected.length === 0) {
       this.endGame(this.fallbackDonkey());
     }
@@ -805,6 +898,16 @@ class GameEngine {
             askerId: this.pendingAsk.askerId,
             targetId: this.pendingAsk.targetId,
             deadline: this.pendingAsk.deadline,
+          }
+        : null,
+      resolving: this.resolving
+        ? {
+            kind: this.resolving.kind,
+            trickNumber: this.resolving.trickNumber,
+            winnerId: this.resolving.winnerId,
+            throwerId: this.resolving.throwerId,
+            pickerId: this.resolving.pickerId,
+            resolveAt: this.resolving.resolveAt,
           }
         : null,
       placements: [...this.placements],

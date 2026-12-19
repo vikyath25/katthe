@@ -954,10 +954,37 @@ h1, h2, h3, p { margin-top: 0; }
   white-space: nowrap;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
 }
+.lead-suit.settling {
+  border-color: rgba(230, 194, 122, 0.55);
+  background: rgba(56, 40, 8, 0.62);
+  color: #ffe6a8;
+  max-width: 100%;
+  text-align: center;
+}
+.lead-suit.cut {
+  border-color: rgba(229, 72, 77, 0.7);
+  background: rgba(88, 14, 18, 0.66);
+  color: #ffd0d1;
+  max-width: 100%;
+  text-align: center;
+}
+.lead-suit.cut .lead-wait b { color: #ffb3b6; }
+.trick-cards.settling .trick-card-wrap { animation: none; }
+.trick-cards.settling .trick-card-wrap:last-child .trick-card-face {
+  animation: settleGlow 1.3s ease-out both;
+}
+@keyframes settleGlow {
+  0% { box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.65), 0 6px 14px rgba(0, 0, 0, 0.45); }
+  30% { box-shadow: 0 0 0 4px rgba(232, 195, 106, 0.6), 0 0 26px rgba(232, 195, 106, 0.55), 0 6px 14px rgba(0, 0, 0, 0.45); }
+  100% { box-shadow: 0 0 0 2px rgba(232, 195, 106, 0.25), 0 6px 14px rgba(0, 0, 0, 0.45); }
+}
 .trick-card-wrap.danger .trick-card-face {
   outline: 2px solid #ff5a5f;
   outline-offset: 2px;
   animation: dangerPulse 1.1s ease-in-out infinite;
+}
+.trick-cards.settling .trick-card-wrap.danger .trick-card-face {
+  animation: dangerPulse 1.1s ease-in-out infinite, settleGlow 1.3s ease-out both;
 }
 .danger-tag {
   position: absolute;
@@ -1092,6 +1119,7 @@ h1, h2, h3, p { margin-top: 0; }
 .turn-status.safe { color: #b9f4d6; border-color: rgba(60, 195, 134, 0.4); }
 .turn-status.cut-hint { color: #ffd0d1; border-color: rgba(229, 72, 77, 0.45); }
 .turn-status.ask-hint { color: #ffe6a8; border-color: rgba(232, 195, 106, 0.5); background: rgba(60, 38, 6, 0.55); }
+.turn-status.settling { color: #ffe6a8; border-color: rgba(230, 194, 122, 0.4); }
 .turn-timer { justify-self: center; display: flex; align-items: center; gap: 7px; }
 .turn-timer-track {
   width: clamp(78px, 15vw, 170px);
@@ -1114,6 +1142,11 @@ h1, h2, h3, p { margin-top: 0; }
 .turn-timer.urgent .turn-timer-text { color: #ff9a9d; }
 
 .reactions { position: relative; justify-self: end; display: flex; align-items: center; gap: 6px; min-width: 0; }
+/* Emoji reactions on top, voice packs directly underneath (same column). */
+.action-stack { display: flex; flex-direction: column; align-items: center; gap: 4px; flex: 0 0 auto; }
+.action-stack .icon-btn { width: 40px; height: 31px; font-size: 15px; border-radius: 10px; }
+.action-stack .icon-btn.active { border-color: rgba(230, 194, 122, 0.55); background: rgba(230, 194, 122, 0.14); }
+.voicepack-toggle { font-size: 14px; }
 .ask-pill {
   display: inline-flex;
   align-items: center;
@@ -1184,6 +1217,89 @@ h1, h2, h3, p { margin-top: 0; }
   gap: 3px;
   display: inline-flex;
   align-items: center;
+}
+
+/* ---------- voice packs (developer-curated soundboard) ---------- */
+.voicepacks-panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  width: min(266px, 78vw);
+  max-height: min(58dvh, 340px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 16px;
+  background: rgba(4, 18, 14, 0.97);
+  border: 1px solid rgba(230, 194, 122, 0.24);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55);
+  z-index: 46;
+  animation: trayIn 0.16s ease both;
+  text-align: left;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--cream);
+  overscroll-behavior: contain;
+}
+.pack-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pack-head .eyebrow { font-size: 10px; }
+.pack-add-toggle {
+  border: 1px solid rgba(230, 194, 122, 0.32);
+  background: rgba(230, 194, 122, 0.08);
+  color: var(--gold);
+  font-size: 11px;
+  font-weight: 800;
+  padding: 4px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.pack-add-toggle:hover, .pack-add-toggle.active { background: rgba(230, 194, 122, 0.2); }
+.voicepacks-list { display: flex; flex-direction: column; gap: 5px; }
+.voicepacks-empty { font-size: 11.5px; color: var(--muted); padding: 4px 2px; }
+.voicepack-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--cream);
+  font-size: 12.5px;
+  font-weight: 700;
+  transition: background 0.12s, border-color 0.12s, transform 0.1s;
+}
+.voicepack-btn:hover, .voicepack-btn:focus-visible {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(230, 194, 122, 0.42);
+  outline: none;
+}
+.voicepack-btn:active { transform: scale(0.98); }
+.voicepack-ico { flex: 0 0 auto; font-size: 13px; line-height: 1; }
+.voicepack-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voicepack-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.pack-input { height: 34px; padding: 0 10px; font-size: 12px; border-radius: 9px; }
+.pack-file { max-width: 100%; font-size: 10.5px; color: var(--muted); }
+.pack-save { width: 100%; min-height: 32px; padding: 5px 10px; font-size: 12px; }
+.pack-msg { margin: 0; font-size: 10.5px; line-height: 1.35; color: var(--muted); }
+.pack-msg:empty { display: none; }
+.pack-msg.ok { color: var(--green); }
+.pack-msg.err { color: #ff9a9d; }
+.voicepack-float {
+  background: linear-gradient(180deg, #f6d886, #c99a43);
+  color: #2a1a05;
+  border-radius: 999px;
 }
 
 .hand {
@@ -1474,6 +1590,9 @@ h1, h2, h3, p { margin-top: 0; }
   .ask-pill { height: 28px; padding: 0 9px; font-size: 10px; max-width: min(32vw, 150px); }
   .reactions { gap: 4px; }
   .reactions-bar { bottom: calc(100% + 6px); padding: 3px; }
+  .action-stack { gap: 3px; }
+  .action-stack .icon-btn { width: 36px; height: 28px; font-size: 14px; }
+  .voicepacks-panel { bottom: calc(100% + 6px); max-height: calc(100dvh - 215px); padding: 8px; gap: 6px; }
   .hand-top { min-height: 26px; }
   .me, .pile { padding: 3px 8px; }
   .hero-cards { display: none; }
@@ -1496,7 +1615,8 @@ h1, h2, h3, p { margin-top: 0; }
   .screen-home.active { justify-content: flex-start; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .confetti, .turn-ring, .donkey-emoji, .hero-card, .rotate-icon, .reactions-bar, .turn-status.hint, .ask-pill, .ask-card, .voice-btn.voice-on::after { animation: none !important; }
+  .confetti, .turn-ring, .donkey-emoji, .hero-card, .rotate-icon, .reactions-bar, .voicepacks-panel, .turn-status.hint, .ask-pill, .ask-card, .voice-btn.voice-on::after { animation: none !important; }
+  .trick-cards.settling .trick-card-wrap:last-child .trick-card-face { animation: none !important; }
   .banner.show { animation: none !important; opacity: 1; transform: translate(-50%, -50%); }
   .trick-card-wrap { animation: none; }
   .hand-card { transition: none; }

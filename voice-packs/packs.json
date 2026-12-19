@@ -1,0 +1,12 @@
+[
+  {
+    "id": "seed-sad-trombone",
+    "name": "Sad Trombone",
+    "file": "sad-trombone.wav"
+  },
+  {
+    "id": "seed-drumroll",
+    "name": "Drumroll",
+    "file": "drumroll.wav"
+  }
+]

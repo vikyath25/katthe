@@ -184,8 +184,25 @@
             </div>
             <div class="reactions">
               <button id="btn-ask" class="ask-pill hidden" type="button">Ask for last card</button>
-              <button id="btn-reactions" class="icon-btn reactions-toggle" type="button" title="Send a reaction" aria-label="Send a reaction" aria-haspopup="menu" aria-expanded="false">😀</button>
+              <div class="action-stack">
+                <button id="btn-reactions" class="icon-btn reactions-toggle" type="button" title="Send a reaction" aria-label="Send a reaction" aria-haspopup="menu" aria-expanded="false">😀</button>
+                <button id="btn-voicepacks" class="icon-btn voicepack-toggle" type="button" title="Voice packs" aria-label="Voice packs" aria-haspopup="dialog" aria-expanded="false">📣</button>
+              </div>
               <div id="reactions-bar" class="reactions-bar hidden" role="menu" aria-label="Reactions"></div>
+              <div id="voicepacks-panel" class="voicepacks-panel hidden" role="dialog" aria-label="Voice packs">
+                <div class="pack-head">
+                  <span class="eyebrow">Voice packs</span>
+                  <button id="btn-pack-add" class="pack-add-toggle" type="button" title="Developer: add a voice pack" aria-expanded="false">＋ Add</button>
+                </div>
+                <div id="voicepacks-list" class="voicepacks-list"></div>
+                <form id="voicepack-form" class="voicepack-form hidden" autocomplete="off">
+                  <input id="pack-name" class="input pack-input" type="text" maxlength="28" placeholder="Pack name (e.g. Drumroll)" aria-label="Voice pack name" />
+                  <input id="pack-file" class="pack-file" type="file" accept="audio/*,.mp3,.wav,.m4a,.ogg,.webm,.flac,.aac" aria-label="Audio clip" />
+                  <input id="pack-key" class="input pack-input" type="password" maxlength="128" placeholder="Developer key" aria-label="Developer key" autocomplete="off" />
+                  <button id="btn-pack-save" class="btn btn-primary btn-small pack-save" type="submit">Add voice pack</button>
+                  <p id="pack-form-msg" class="pack-msg" role="status"></p>
+                </form>
+              </div>
             </div>
           </div>
           <div id="hand" class="hand"></div>

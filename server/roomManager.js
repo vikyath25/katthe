@@ -17,9 +17,10 @@ const IDLE_ROOM_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const HOST_TRANSFER_DELAY_MS = 15 * 1000;
 
 class RoomManager {
-  constructor(io) {
+  constructor(io, { voicePackStore = null } = {}) {
     this.io = io;
     this.rooms = new Map();
+    this.voicePackStore = voicePackStore;
 
     const sweeper = setInterval(() => this.sweepIdleRooms(), 10 * 60 * 1000);
     if (sweeper.unref) sweeper.unref();
@@ -372,13 +373,20 @@ class RoomManager {
       return;
     }
 
-    // A pending last-card request pauses the turn clock and runs its own short
-    // response window instead.
+    // A completed trick first sits on the table for a beat so everyone sees
+    // the final card before it is discarded or picked up. That settle window
+    // runs its own timer and pauses both the turn clock and asks.
     let key = null;
     let kind = null;
     let deadline = null;
     let targetId = null;
-    if (game.pendingAsk) {
+    let resolveAt = null;
+    if (game.resolving) {
+      kind = 'resolve';
+      deadline = game.resolving.resolveAt;
+      resolveAt = game.resolving.resolveAt;
+      key = `resolve:${game.turnSeq}:${resolveAt}`;
+    } else if (game.pendingAsk) {
       kind = 'ask';
       targetId = game.pendingAsk.targetId;
       deadline = game.pendingAsk.deadline;
@@ -398,10 +406,20 @@ class RoomManager {
     room.turnTimer = setTimeout(() => {
       room.turnTimer = null;
       room.timerKey = null;
-      if (kind === 'ask') this.handleAskTimeout(room, game.turnSeq, targetId);
+      if (kind === 'resolve') this.handleResolveTimeout(room, game.turnSeq, resolveAt);
+      else if (kind === 'ask') this.handleAskTimeout(room, game.turnSeq, targetId);
       else this.handleTurnTimeout(room, game.turnSeq);
-    }, delay + 40);
+    }, delay + (kind === 'resolve' ? 15 : 40));
     if (room.turnTimer.unref) room.turnTimer.unref();
+  }
+
+  handleResolveTimeout(room, seq, resolveAt) {
+    const game = room.game;
+    if (!game || game.phase !== 'playing' || game.turnSeq !== seq) return;
+    if (!game.resolving || game.resolving.resolveAt !== resolveAt) return;
+    const result = game.finishResolve();
+    if (!result.ok) return;
+    this.afterGameChange(room);
   }
 
   handleAskTimeout(room, seq, targetId) {
@@ -416,7 +434,7 @@ class RoomManager {
   handleTurnTimeout(room, seq) {
     const game = room.game;
     if (!game || game.phase !== 'playing' || game.turnSeq !== seq) return;
-    if (game.pendingAsk) return;
+    if (game.resolving || game.pendingAsk) return;
 
     const playerId = game.turnPlayerId;
     const card = game.autoPlayCard(playerId);
@@ -476,6 +494,7 @@ class RoomManager {
       settings: { ...room.settings },
       minPlayers: MIN_PLAYERS,
       deckPreview,
+      voicePacks: this.voicePackStore ? this.voicePackStore.list() : [],
       canStart: room.phase === 'lobby' && activeCount >= MIN_PLAYERS,
       players: seated.map((p) => ({
         id: p.id,
@@ -510,6 +529,11 @@ class RoomManager {
       if (!player.connected || !player.socketId) continue;
       this.io.to(player.socketId).emit('state', this.publicRoomState(room, player.id));
     }
+  }
+
+  /** Re-send state to every room (used when the voice-pack catalog changes). */
+  broadcastAll() {
+    for (const room of this.rooms.values()) this.broadcast(room);
   }
 }
 

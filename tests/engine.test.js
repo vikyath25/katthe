@@ -37,6 +37,9 @@ function makeRoom(n, settings = {}) {
 }
 
 function setupTrick(game, { hands, leader = 'p0', isFirst = false, turnSeq = 10 }) {
+  game.resolving = null;
+  game.pendingAsk = null;
+  game.askDeadline = null;
   for (const [id, cards] of Object.entries(hands)) {
     const p = game.playerById(id);
     p.hand = cards;
@@ -62,6 +65,14 @@ function setupTrick(game, { hands, leader = 'p0', isFirst = false, turnSeq = 10 
   game.turnDeadline = null;
   game.discardCount = 0;
   game.donkeyId = null;
+}
+
+/** Let the reveal beat for a completed trick finish (synchronously in tests). */
+function settle(game) {
+  assert.ok(game.resolving, 'a completed trick should be held on the table first');
+  const res = game.finishResolve();
+  assert.equal(res.ok, true);
+  return res;
 }
 
 test('deck scaling follows Math.ceil(players / 6)', () => {
@@ -176,13 +187,104 @@ test('enforces follow-suit and resolves tochoo pickup + picker leads', () => {
   assert.equal(game.playCard('p1', 'S-K', game.turnSeq).ok, true);
   assert.equal(game.playCard('p2', 'H-3', game.turnSeq).ok, true);
 
+  // The cutting card stays on show with the rest of the trick for a beat.
+  assert.equal(game.resolving.kind, 'tochoo');
+  assert.equal(game.resolving.throwerId, 'p2');
+  assert.equal(game.resolving.pickerId, 'p1');
+  assert.equal(game.trick.cards.length, 3);
+  assert.equal(game.trick.cards[2].card.id, 'H-3');
+  assert.equal(game.playerById('p1').hand.length, 1, 'picker has not picked up yet');
+  assert.equal(game.turnPlayerId, null);
+  assert.equal(game.playCard('p1', 'H-2', game.turnSeq).code, 'RESOLVING');
+  assert.equal(game.askLastCard('p1').code, 'RESOLVING');
+  assert.equal(game.autoPlayCard('p1'), null);
+  for (const viewer of ['p0', 'p1', 'p2']) {
+    const view = game.getStateFor(viewer);
+    assert.equal(view.trick.cards.length, 3, `${viewer} sees all three cards`);
+    assert.equal(view.trick.cards[2].playerId, 'p2');
+    assert.equal(view.resolving.kind, 'tochoo');
+  }
+
+  settle(game);
+
   // p1 played S-K (highest spade) and picks up all three table cards.
+  assert.equal(game.resolving, null);
   assert.equal(game.playerById('p1').hand.length, 4);
   assert.equal(game.discardCount, 0);
   assert.equal(game.trickNumber, 2);
   assert.equal(game.turnPlayerId, 'p1');
   assert.equal(game.phase, 'playing');
   assert.ok(game.drainEvents().some((e) => e.type === 'tochoo'));
+  assert.equal(game.finishResolve().code, 'NO_RESOLVE');
+});
+
+test('three players: the last card of a trick is shown to everyone before the trick is discarded', () => {
+  const room = makeRoom(3);
+  const game = new GameEngine(room);
+  setupTrick(game, {
+    hands: {
+      p0: [card('S', '2'), card('H', '4')],
+      p1: [card('S', 'K'), card('H', '2')],
+      p2: [card('S', '3'), card('D', '4')],
+    },
+  });
+
+  assert.equal(game.playCard('p0', 'S-2', game.turnSeq).ok, true);
+  assert.equal(game.playCard('p1', 'S-K', game.turnSeq).ok, true);
+  const before = Date.now();
+  assert.equal(game.playCard('p2', 'S-3', game.turnSeq).ok, true);
+
+  // c's final card is on the table and every player's state contains all 3 cards.
+  for (const viewer of ['p0', 'p1', 'p2']) {
+    const view = game.getStateFor(viewer);
+    assert.equal(view.trick.cards.length, 3);
+    assert.deepEqual(view.trick.cards.map((c) => c.card.id), ['S-2', 'S-K', 'S-3']);
+    assert.equal(view.trick.cards[2].playerId, 'p2');
+    assert.equal(view.discardCount, 0);
+    assert.ok(view.resolving, 'clients see the settle window');
+    assert.equal(view.resolving.kind, 'normal');
+    assert.equal(view.resolving.winnerId, 'p1');
+    assert.ok(view.resolving.resolveAt >= before + 500, 'the reveal beat is long enough to see');
+    assert.equal(view.turnPlayerId, null);
+  }
+  // Nothing can be played or asked while the trick sits on the table.
+  assert.equal(game.playCard('p0', 'H-4', game.turnSeq).code, 'RESOLVING');
+  assert.equal(game.askLastCard('p1').code, 'RESOLVING');
+  assert.equal(game.autoPlayCard('p0'), null);
+
+  settle(game);
+  const after = game.getStateFor('p0');
+  assert.equal(after.trickNumber, 2);
+  assert.equal(after.discardCount, 3);
+  assert.equal(after.trick.cards.length, 0);
+  assert.equal(after.resolving, null);
+  assert.equal(after.turnPlayerId, 'p1');
+  assert.equal(after.players.find((p) => p.id === 'p2').cardCount, 1);
+});
+
+test('a player leaving during the settle window does not break resolution', () => {
+  const room = makeRoom(4);
+  const game = new GameEngine(room);
+  setupTrick(game, {
+    hands: {
+      p0: [card('S', '2'), card('H', '4')],
+      p1: [card('S', 'K'), card('D', '2'), card('D', '3')],
+      p2: [card('H', '3'), card('D', '4')],
+      p3: [card('D', '9'), card('D', '8')],
+    },
+  });
+  game.playCard('p0', 'S-2', game.turnSeq);
+  game.playCard('p1', 'S-K', game.turnSeq);
+  game.playCard('p2', 'H-3', game.turnSeq);
+  // p2 cut, so p1 is the picker; p1 leaves during the pause.
+  assert.equal(game.resolving.kind, 'tochoo');
+  assert.equal(game.resolving.pickerId, 'p1');
+  game.removePlayer('p1');
+  assert.equal(game.resolving.pickerId, 'p0', 'the pickup follows the new danger card');
+  settle(game);
+  assert.equal(game.phase, 'playing');
+  assert.equal(game.playerById('p1').left, true);
+  assert.equal(game.playerById('p0').hand.length, 4);
 });
 
 test('multi-deck tie: first played highest leading-suit card is the picker', () => {
@@ -199,6 +301,9 @@ test('multi-deck tie: first played highest leading-suit card is the picker', () 
   assert.equal(game.playCard('p0', 'S-K', game.turnSeq).ok, true);
   assert.equal(game.playCard('p1', 'S-K-1', game.turnSeq).ok, true);
   assert.equal(game.playCard('p2', 'H-2', game.turnSeq).ok, true);
+  assert.equal(game.resolving.kind, 'tochoo');
+  assert.equal(game.resolving.pickerId, 'p0');
+  settle(game);
 
   assert.equal(game.playerById('p0').hand.length, 3);
   assert.equal(game.playerById('p1').safe, true);
@@ -220,6 +325,8 @@ test('first-trick safety discards off-suit cards without a pickup', () => {
   assert.equal(game.playCard('p0', 'S-A', game.turnSeq).ok, true);
   assert.equal(game.playCard('p1', 'S-K', game.turnSeq).ok, true);
   assert.equal(game.playCard('p2', 'H-5', game.turnSeq).ok, true);
+  assert.equal(game.resolving.kind, 'normal');
+  settle(game);
 
   assert.equal(game.playerById('p2').hand.length, 1, 'off-suit card was discarded');
   assert.equal(game.discardCount, 3);
@@ -242,6 +349,8 @@ test('first-trick penalty applies when the host disables safety', () => {
   assert.equal(game.playCard('p0', 'S-A', game.turnSeq).ok, true);
   assert.equal(game.playCard('p1', 'S-K', game.turnSeq).ok, true);
   assert.equal(game.playCard('p2', 'H-5', game.turnSeq).ok, true);
+  assert.equal(game.resolving.kind, 'tochoo');
+  settle(game);
 
   assert.equal(game.playerById('p0').hand.length, 4);
   assert.equal(game.turnPlayerId, 'p0');
@@ -262,6 +371,7 @@ test('tochooLead=thrower lets the cutter lead the next trick', () => {
   game.playCard('p0', 'S-2', game.turnSeq);
   game.playCard('p1', 'S-K', game.turnSeq);
   game.playCard('p2', 'H-3', game.turnSeq);
+  settle(game);
   assert.equal(game.turnPlayerId, 'p2');
 });
 
@@ -279,6 +389,7 @@ test('a player who empties their hand becomes safe and is skipped', () => {
   game.playCard('p0', 'S-A', game.turnSeq);
   game.playCard('p1', 'S-K', game.turnSeq);
   game.playCard('p2', 'S-Q', game.turnSeq);
+  settle(game);
 
   assert.equal(game.playerById('p0').safe, true);
   assert.equal(game.phase, 'playing');
@@ -300,6 +411,9 @@ test('game ends when one player remains with cards and crowns the donkey', () =>
 
   game.playCard('p0', 'S-A', game.turnSeq);
   game.playCard('p1', 'S-K', game.turnSeq);
+  assert.equal(game.phase, 'playing', 'the game does not end until the held trick settles');
+  assert.equal(game.resolving.kind, 'normal');
+  settle(game);
 
   assert.equal(game.playerById('p0').safe, true);
   assert.equal(game.phase, 'ended');
@@ -372,6 +486,7 @@ test('placements follow finishing order and leave the Katthe unplaced', () => {
   assert.equal(game.playCard('p1', 'S-K', game.turnSeq).ok, true);
   assert.equal(game.playCard('p2', 'S-Q', game.turnSeq).ok, true);
   assert.equal(game.playCard('p3', 'S-J', game.turnSeq).ok, true);
+  settle(game);
 
   assert.deepEqual(game.placements, ['p0', 'p2']);
   assert.equal(game.playerById('p0').place, 1);
@@ -391,6 +506,7 @@ test('placements follow finishing order and leave the Katthe unplaced', () => {
   // Trick 2: p1 empties their hand, p3 is left holding cards -> 3rd place, KATTHE.
   assert.equal(game.playCard('p1', 'H-A', game.turnSeq).ok, true);
   assert.equal(game.playCard('p3', 'H-2-1', game.turnSeq).ok, true);
+  settle(game);
   assert.deepEqual(game.placements, ['p0', 'p2', 'p1']);
   assert.equal(game.playerById('p1').place, 3);
   assert.equal(game.phase, 'ended');
@@ -424,6 +540,7 @@ test('a player who leaves during a game gets no placement and is not crowned', (
   game.playCard('p0', 'S-A', game.turnSeq);
   game.playCard('p1', 'S-K', game.turnSeq);
   game.playCard('p2', 'S-Q', game.turnSeq);
+  settle(game);
   assert.equal(game.playerById('p0').safe, true);
   assert.equal(game.playerById('p0').place, 1);
   game.removePlayer('p2'); // walks out mid-game during trick 2

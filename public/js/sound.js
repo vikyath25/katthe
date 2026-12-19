@@ -67,6 +67,18 @@ class SoundEngine {
     } catch { /* audio is best-effort */ }
   }
 
+  /** Play a sound from a URL (e.g. a voice pack clip). Honors mute. */
+  playUrl(src, { volume = 0.9 } = {}) {
+    if (this.muted || !src) return;
+    try {
+      const audio = new Audio(src);
+      audio.preload = 'auto';
+      audio.volume = Math.max(0, Math.min(1, volume));
+      const p = audio.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch { /* audio is best-effort */ }
+  }
+
   setMuted(muted) {
     this.muted = Boolean(muted);
     try {

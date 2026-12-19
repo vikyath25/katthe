@@ -6,7 +6,19 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { io: ioClient } = require('socket.io-client');
+
+// Uploaded voice packs in this test run go to a scratch directory, never the repo.
+const TMP_PACK_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'katthe-packs-'));
+process.env.VOICE_PACKS_DIR = TMP_PACK_DIR;
+process.env.DEV_TOKEN = 'test-dev-secret';
+// The full auto-played game exercises dozens of tricks; keep the reveal beat
+// tiny by default so the suite stays fast. The dedicated reveal test raises it.
+process.env.KATTHE_TRICK_REVEAL_MS = '0';
+process.env.KATTHE_TOCHOO_REVEAL_MS = '0';
 
 const { roomManager, start, stop } = require('../server/index.js');
 
@@ -21,6 +33,7 @@ test.before(async () => {
 test.after(async () => {
   for (const socket of clients) socket.close();
   await stop();
+  try { fs.rmSync(TMP_PACK_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
 });
 
 // ------------------------------------------------------------------ helpers
@@ -647,6 +660,7 @@ function rigPlayingState(room, hands, leaderId) {
   game.pendingAsk = null;
   game.askDeadline = null;
   game.askUsedSeq = null;
+  game.resolving = null;
   game.drainEvents();
   roomManager.afterGameChange(room);
   return game;
@@ -810,6 +824,115 @@ test('last-card request: ask, respond, placement and timeout callback over socke
   assert.match(res.error, /once per turn/i);
 });
 
+// ------------------------------------------- trick reveal pause over sockets
+
+test('every player receives the final trick card before the trick is discarded', async () => {
+  const { host, guests, code, playerId: aId } = await makeRoom('A', ['B', 'C']);
+  const b = guests[0];
+  const c = guests[1];
+  const bId = b.playerId;
+  const cId = c.playerId;
+  const started = nextState(host, (s) => s.phase === 'playing');
+  assert.equal((await emitAck(host, 'startGame', {})).ok, true);
+  await started;
+  const room = roomManager.getRoom(code);
+
+  const prevNormal = process.env.KATTHE_TRICK_REVEAL_MS;
+  const prevCut = process.env.KATTHE_TOCHOO_REVEAL_MS;
+  process.env.KATTHE_TRICK_REVEAL_MS = '450';
+  process.env.KATTHE_TOCHOO_REVEAL_MS = '450';
+  try {
+    rigPlayingState(room, {
+      [aId]: [testCard('S', '2'), testCard('H', '4')],
+      [bId]: [testCard('S', 'K'), testCard('H', '2')],
+      [cId]: [testCard('S', '3'), testCard('D', '4')],
+    }, aId);
+    const fresh = await refreshState(host);
+    assert.equal(fresh.game.turnPlayerId, aId);
+
+    let watched = nextState(host, (s) => s.game.trick.cards.length === 1);
+    assert.equal((await emitAck(host, 'playCard', { cardId: 'S-2', turnSeq: fresh.game.turnSeq })).ok, true);
+    const afterA = await watched;
+    assert.equal(afterA.game.turnPlayerId, bId);
+
+    watched = nextState(host, (s) => s.game.trick.cards.length === 2);
+    assert.equal((await emitAck(b.socket, 'playCard', { cardId: 'S-K', turnSeq: afterA.game.turnSeq })).ok, true);
+    const afterB = await watched;
+    assert.equal(afterB.game.turnPlayerId, cId);
+
+    // C plays the last card: all three sockets must receive a state that still
+    // has all three cards on the table, with nothing discarded yet.
+    const heldOn = (sock) => nextState(sock, (s) => s.game.trick.cards.length === 3 && Boolean(s.game.resolving));
+    const heldA = heldOn(host);
+    const heldB = heldOn(b.socket);
+    const heldC = heldOn(c.socket);
+    const seqC = afterB.game.turnSeq;
+    const res = await emitAck(c.socket, 'playCard', { cardId: 'S-3', turnSeq: seqC });
+    assert.equal(res.ok, true, res.error);
+    const [forA, forB, forC] = await Promise.all([heldA, heldB, heldC]);
+
+    for (const st of [forA, forB, forC]) {
+      const g = st.game;
+      assert.equal(st.phase, 'playing');
+      assert.deepEqual(g.trick.cards.map((x) => x.card.id), ['S-2', 'S-K', 'S-3']);
+      assert.equal(g.trick.cards[2].playerId, cId, "c's card is visible to everyone");
+      assert.equal(g.discardCount, 0, 'the trick is not discarded in the same broadcast');
+      assert.equal(g.resolving.kind, 'normal');
+      assert.equal(g.resolving.winnerId, bId);
+      assert.equal(g.turnPlayerId, null);
+      assert.ok(g.resolving.resolveAt > Date.now(), 'resolveAt is still in the future');
+    }
+
+    // After the beat, the trick is discarded and the winner leads the next one.
+    const settledP = nextState(host, (s) => s.game.trickNumber === 2 && !s.game.resolving, 3000);
+
+    // Trying to rush the next card while the trick settles is rejected.
+    const rushed = await emitAck(b.socket, 'playCard', { cardId: 'H-2', turnSeq: seqC });
+    assert.equal(rushed.ok, false);
+    assert.match(rushed.error, /settl/i);
+
+    const settled = await settledP;
+    assert.equal(settled.game.discardCount, 3);
+    assert.equal(settled.game.trick.cards.length, 0);
+    assert.equal(settled.game.turnPlayerId, bId);
+    assert.equal(settled.game.resolving, null);
+
+    // A cut trick works the same way: the cutting card stays visible first.
+    await new Promise((r) => setTimeout(r, 120));
+    rigPlayingState(room, {
+      [aId]: [testCard('S', '2'), testCard('H', '4')],
+      [bId]: [testCard('S', 'K'), testCard('D', '2'), testCard('D', '3')],
+      [cId]: [testCard('H', '3'), testCard('D', '4')],
+    }, aId);
+    const fresh2 = await refreshState(host);
+    let step = nextState(host, (s) => s.game.trick.cards.some((x) => x.card.id === 'S-2'));
+    assert.equal((await emitAck(host, 'playCard', { cardId: 'S-2', turnSeq: fresh2.game.turnSeq })).ok, true);
+    const cutA = await step;
+    step = nextState(host, (s) => s.game.trick.cards.some((x) => x.card.id === 'S-K'));
+    assert.equal((await emitAck(b.socket, 'playCard', { cardId: 'S-K', turnSeq: cutA.game.turnSeq })).ok, true);
+    const cutB = await step;
+    const cutHeld = nextState(b.socket, (s) => s.game.trick.cards.length === 3 && Boolean(s.game.resolving));
+    const cutRes = await emitAck(c.socket, 'playCard', { cardId: 'H-3', turnSeq: cutB.game.turnSeq });
+    assert.equal(cutRes.ok, true, cutRes.error);
+    const cutState = (await cutHeld).game;
+    assert.equal(cutState.resolving.kind, 'tochoo');
+    assert.equal(cutState.trick.cards.length, 3, 'the cutting card is on show before the pickup');
+    assert.equal(cutState.players.find((p) => p.id === bId).cardCount, 2, 'picker has not picked up yet');
+    const afterCut = await nextState(b.socket, (s) => s.game.trickNumber === 2 && !s.game.resolving, 3000);
+    assert.deepEqual(afterCut.game.trick.cards, []);
+    assert.equal(afterCut.game.players.find((p) => p.id === bId).cardCount, 5, 'picker collected all three cards');
+  } finally {
+    if (prevNormal === undefined) delete process.env.KATTHE_TRICK_REVEAL_MS;
+    else process.env.KATTHE_TRICK_REVEAL_MS = prevNormal;
+    if (prevCut === undefined) delete process.env.KATTHE_TOCHOO_REVEAL_MS;
+    else process.env.KATTHE_TOCHOO_REVEAL_MS = prevCut;
+  }
+
+  host.close();
+  b.socket.close();
+  c.socket.close();
+});
+
 // --------------------------------------------------- voice chat over sockets
 
 test('voice chat: flags broadcast on join/leave/disconnect and signals relay only between voice seats', async () => {
@@ -916,4 +1039,168 @@ test('voice chat: flags broadcast on join/leave/disconnect and signals relay onl
 
   // leaving voice when not in voice is harmless
   assert.equal((await emitAck(host, 'voiceLeave', {})).ok, true);
+});
+
+// -------------------------------------------------------- voice packs
+
+/** Minimal valid PCM WAV clip for upload tests. */
+function tinyWav(freq = 440) {
+  const sr = 8000;
+  const n = 400;
+  const buf = Buffer.alloc(44 + n * 2);
+  buf.write('RIFF', 0, 'latin1');
+  buf.writeUInt32LE(36 + n * 2, 4);
+  buf.write('WAVE', 8, 'latin1');
+  buf.write('fmt ', 12, 'latin1');
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sr, 24);
+  buf.writeUInt32LE(sr * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36, 'latin1');
+  buf.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i += 1) {
+    buf.writeInt16LE(Math.round(Math.sin((i / sr) * 2 * Math.PI * freq) * 8000), 44 + i * 2);
+  }
+  return buf;
+}
+
+test('voice packs: developer-only upload, audio serving, and room playback', async () => {
+  const { host, guests, playerId: hostId } = await makeRoom('PackHost', ['PackGuest']);
+  const guest = guests[0];
+  const hostId2 = hostId;
+
+  // --- seed packs ship with the server and appear in room state + catalog
+  const lobby = await refreshState(host);
+  const seedIds = (lobby.voicePacks || []).map((p) => p.id);
+  assert.ok(seedIds.includes('seed-sad-trombone'));
+  assert.ok(seedIds.includes('seed-drumroll'));
+  const seed = lobby.voicePacks.find((p) => p.id === 'seed-sad-trombone');
+  assert.equal(seed.name, 'Sad Trombone');
+  assert.equal(seed.audioUrl, '/voice-packs/seed-sad-trombone/audio');
+  for (const pack of lobby.voicePacks) {
+    assert.deepEqual(Object.keys(pack).sort(), ['audioUrl', 'id', 'name']);
+  }
+
+  const catalog = await (await fetch(`${baseUrl}/api/voice-packs`)).json();
+  assert.equal(catalog.ok, true);
+  assert.ok(catalog.packs.some((p) => p.id === 'seed-drumroll' && p.name === 'Drumroll'));
+
+  const seedAudio = await fetch(`${baseUrl}${seed.audioUrl}`);
+  assert.equal(seedAudio.status, 200);
+  assert.match(seedAudio.headers.get('content-type') || '', /audio\/wav/i);
+  const seedBytes = Buffer.from(await seedAudio.arrayBuffer());
+  assert.equal(seedBytes.subarray(0, 4).toString('latin1'), 'RIFF');
+  assert.ok(seedBytes.length > 10000);
+
+  const wav = tinyWav(660);
+  const postPack = (headers, body, name = 'Air Horn') => fetch(
+    `${baseUrl}/api/voice-packs?name=${encodeURIComponent(name)}`,
+    { method: 'POST', headers, body },
+  );
+
+  // --- without a configured developer secret, adding is turned off
+  const savedDev = process.env.DEV_TOKEN;
+  process.env.DEV_TOKEN = '';
+  const offRes = await postPack({ 'Content-Type': 'audio/wav', 'X-Dev-Token': 'test-dev-secret' }, wav);
+  assert.equal(offRes.status, 503);
+  process.env.DEV_TOKEN = savedDev;
+
+  // --- non-developers are rejected
+  const noKey = await postPack({ 'Content-Type': 'audio/wav' }, wav);
+  assert.equal(noKey.status, 403);
+  assert.match((await noKey.json()).error, /developer/i);
+
+  const badKey = await postPack({ 'Content-Type': 'audio/wav', 'X-Dev-Token': 'nope' }, wav);
+  assert.equal(badKey.status, 403);
+  assert.match((await badKey.json()).error, /developer/i);
+
+  // --- the developer key alone is not enough: the bytes must be real audio
+  const notAudio = await postPack(
+    { 'Content-Type': 'audio/mpeg', 'X-Dev-Token': 'test-dev-secret' },
+    Buffer.from('this is definitely not an audio file at all'),
+  );
+  assert.equal(notAudio.status, 415);
+  assert.match((await notAudio.json()).error, /audio/i);
+
+  const wrongType = await postPack(
+    { 'Content-Type': 'text/plain', 'X-Dev-Token': 'test-dev-secret' },
+    wav,
+  );
+  assert.equal(wrongType.status, 415);
+
+  const noName = await postPack(
+    { 'Content-Type': 'audio/wav', 'X-Dev-Token': 'test-dev-secret' },
+    wav,
+    '   ',
+  );
+  assert.equal(noName.status, 400);
+
+  // --- the developer adds a pack: name + audio are stored together
+  const addedStateP = nextState(host, (s) => (s.voicePacks || []).some((p) => p.name === 'Air Horn'));
+  const added = await postPack(
+    { 'Content-Type': 'audio/wav', 'X-Dev-Token': 'test-dev-secret' },
+    wav,
+  );
+  assert.equal(added.status, 201);
+  const addedBody = await added.json();
+  assert.equal(addedBody.ok, true);
+  assert.equal(addedBody.pack.name, 'Air Horn');
+  assert.match(addedBody.pack.id, /^p_[a-f0-9]{10}$/);
+  assert.equal(addedBody.pack.audioUrl, `/voice-packs/${addedBody.pack.id}/audio`);
+  const aired = await addedStateP;
+  assert.ok(aired.voicePacks.some((p) => p.id === addedBody.pack.id && p.name === 'Air Horn'));
+
+  const dup = await postPack({ 'Content-Type': 'audio/wav', 'X-Dev-Token': 'test-dev-secret' }, wav, 'air horn');
+  assert.equal(dup.status, 409);
+
+  const clip = await fetch(`${baseUrl}${addedBody.pack.audioUrl}`);
+  assert.equal(clip.status, 200);
+  assert.match(clip.headers.get('content-type') || '', /audio\/wav/i);
+  assert.deepEqual(Buffer.from(await clip.arrayBuffer()), wav);
+
+  const missing = await fetch(`${baseUrl}/voice-packs/p_doesnotexist/audio`);
+  assert.equal(missing.status, 404);
+
+  // --- players trigger packs during a game; the room hears the name + audio
+  const inLobby = await emitAck(host, 'voicePack', { packId: addedBody.pack.id });
+  assert.equal(inLobby.ok, false);
+  assert.match(inLobby.error, /during a game/i);
+
+  const playingP = nextState(host, (s) => s.phase === 'playing');
+  assert.equal((await emitAck(host, 'startGame', {})).ok, true);
+  await playingP;
+
+  const stranger = connect();
+  const noRoom = await emitAck(stranger, 'voicePack', { packId: addedBody.pack.id });
+  assert.equal(noRoom.ok, false);
+  assert.match(noRoom.error, /not in a room/i);
+  stranger.close();
+
+  const unknown = await emitAck(host, 'voicePack', { packId: 'no-such-pack' });
+  assert.equal(unknown.ok, false);
+  assert.match(unknown.error, /not available/i);
+
+  await new Promise((r) => setTimeout(r, 950));
+  const heard = nextEvent(guest.socket, 'voicePack');
+  const played = await emitAck(host, 'voicePack', { packId: addedBody.pack.id });
+  assert.equal(played.ok, true, played.error);
+  const broadcast = await heard;
+  assert.equal(broadcast.playerId, hostId2);
+  assert.equal(broadcast.name, 'PackHost');
+  assert.deepEqual(broadcast.pack, {
+    id: addedBody.pack.id,
+    name: 'Air Horn',
+    audioUrl: addedBody.pack.audioUrl,
+  });
+  assert.equal(typeof broadcast.ts, 'number');
+
+  const tooFast = await emitAck(host, 'voicePack', { packId: addedBody.pack.id });
+  assert.equal(tooFast.ok, false);
+  assert.match(tooFast.error, /easy there/i);
+
+  host.close();
+  guest.socket.close();
 });

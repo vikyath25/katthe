@@ -10,3 +10,8 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      # Developer secret required to add voice packs from the UI.
+      # Set it in the Render dashboard (or via the Render API); leave unset to
+      # keep uploads disabled.
+      - key: DEV_TOKEN
+        sync: false

@@ -10,6 +10,7 @@ const NAME_KEY = 'katthe.name.v1';
 const LEGACY_SESSION_KEY = 'donkey.session.v1';
 const LEGACY_NAME_KEY = 'donkey.name.v1';
 const SERVER_KEY = 'katthe.server.v1';
+const DEV_KEY_KEY = 'katthe.devkey.v1';
 const REACTIONS = ['\uD83D\uDE05', '\uD83D\uDE2D', '\uD83D\uDD25', '\uD83E\uDECF', '\uD83D\uDE02', 'Hurry up!'];
 const SUIT_NAMES = { S: 'Spades', H: 'Hearts', D: 'Diamonds', C: 'Clubs' };
 
@@ -64,6 +65,16 @@ const els = {
   turnTimerText: $('#turn-timer-text'),
   btnReactions: $('#btn-reactions'),
   reactionsBar: $('#reactions-bar'),
+  btnVoicePacks: $('#btn-voicepacks'),
+  voicePacksPanel: $('#voicepacks-panel'),
+  voicePacksList: $('#voicepacks-list'),
+  btnPackAdd: $('#btn-pack-add'),
+  packForm: $('#voicepack-form'),
+  packName: $('#pack-name'),
+  packFile: $('#pack-file'),
+  packKey: $('#pack-key'),
+  btnPackSave: $('#btn-pack-save'),
+  packFormMsg: $('#pack-form-msg'),
   btnAsk: $('#btn-ask'),
   btnSkip: $('#btn-skip'),
 
@@ -108,7 +119,13 @@ const app = {
   swipe: null,
   lastCardActivate: 0,
   reactionCooldown: 0,
+  packCooldown: 0,
   reactionsOpen: false,
+  packsOpen: false,
+  packsKey: '',
+  packFormOpen: false,
+  packSaving: false,
+  devKey: '',
   logOpen: false,
   bannerTimer: null,
   prevPhase: null,
@@ -244,7 +261,10 @@ function showScreen(name) {
   }
   if (name === 'home') hideLog();
   if (name !== 'game') els.askOverlay.classList.add('hidden');
-  if (name !== 'game') closeReactions();
+  if (name !== 'game') {
+    closeReactions();
+    closeVoicePacks();
+  }
 }
 
 function showHome() {
@@ -398,6 +418,7 @@ function connectSocket() {
   socket.on('state', onState);
   socket.on('gameEvent', onGameEvent);
   socket.on('reaction', onReaction);
+  socket.on('voicePack', onVoicePack);
   socket.on('voiceSignal', (data) => {
     if (data && typeof data.fromId === 'string') voice.handleSignal(data.fromId, data.data);
   });
@@ -435,6 +456,7 @@ function resetGameKeys() {
   app.lastDonkeyKey = '';
   els.askOverlay.classList.add('hidden');
   closeReactions();
+  closeVoicePacks();
 }
 
 function onState(state) {
@@ -452,6 +474,7 @@ function onState(state) {
   hideNet();
   els.roomCodeText.textContent = state.code;
   els.btnLog.classList.toggle('hidden', state.phase === 'lobby');
+  renderVoicePacks(state);
 
   if (state.phase === 'lobby') {
     if (prevPhase !== 'lobby') resetGameKeys();
@@ -767,6 +790,7 @@ function renderTrick(state) {
   const cards = (trick && trick.cards) || [];
   const meId = g.you ? g.you.id : null;
   const ask = g.pendingAsk;
+  const resolving = g.phase === 'playing' ? g.resolving : null;
   const turnId = g.phase === 'playing' ? g.turnPlayerId : null;
 
   const key = [
@@ -778,6 +802,9 @@ function renderTrick(state) {
     meId || '-',
     turnId || '-',
     ask ? `${ask.askerId}>${ask.targetId}` : '-',
+    resolving
+      ? `${resolving.kind}:${resolving.winnerId || resolving.throwerId || '-'}>${resolving.pickerId || '-'}:${resolving.resolveAt}`
+      : '-',
     cards.map((c) => `${c.playerId}:${c.card.id}`).join('|'),
   ].join('_');
   if (key === app.lastTrickKey) return;
@@ -785,9 +812,22 @@ function renderTrick(state) {
 
   // No "Trick 1, 2, 3…" counter in the middle of the table. The centre either
   // names the player we are waiting for, shows a pending last-card request,
-  // or shows the suit that was led.
+  // announces how a completed trick is about to settle, or shows the led suit.
   const nameTag = (id) => `<b>${esc(nameOf(id))}</b>`;
-  if (ask) {
+  const waiting = (text) => `<span class="lead-wait">${text}</span>`;
+  if (resolving) {
+    if (resolving.kind === 'tochoo') {
+      els.leadSuit.className = 'lead-suit cut';
+      els.leadSuit.innerHTML = resolving.pickerId
+        ? waiting(`<b>Faahhhh!</b> ${nameTag(resolving.throwerId)} cut \u2014 ${nameTag(resolving.pickerId)} picks up the pile\u2026`)
+        : waiting(`<b>Faahhhh!</b> ${nameTag(resolving.throwerId)} cut \u2014 pile discarded\u2026`);
+    } else {
+      els.leadSuit.className = 'lead-suit settling';
+      els.leadSuit.innerHTML = resolving.winnerId
+        ? waiting(`${nameTag(resolving.winnerId)} takes the trick\u2026`)
+        : waiting('Trick complete\u2026');
+    }
+  } else if (ask) {
     els.leadSuit.className = 'lead-suit ask';
     if (ask.targetId === meId) {
       els.leadSuit.innerHTML = '<span class="lead-wait">Your answer is needed\u2026</span>';
@@ -814,6 +854,7 @@ function renderTrick(state) {
     els.leadSuit.innerHTML = '<span class="lead-wait">Lead any card</span>';
   }
 
+  els.trickCards.classList.toggle('settling', Boolean(resolving));
   if (cards.length) {
     els.trickCards.innerHTML = cards.map((c) => {
       const isDanger = c.playerId === trick.dangerPlayerId;
@@ -891,9 +932,10 @@ function renderHand(state) {
   const me = g.you;
   const hand = sortHand(me.hand || []);
   const ask = g.pendingAsk;
+  const resolving = Boolean(g.resolving);
   const lockedByAsk = Boolean(ask);
   const isMyTurn = g.phase === 'playing' && g.turnPlayerId === me.id && !me.safe;
-  const canPlay = isMyTurn && !lockedByAsk;
+  const canPlay = isMyTurn && !lockedByAsk && !resolving;
   const leadSuit = g.trick ? g.trick.leadSuit : null;
   const hasLead = Boolean(leadSuit) && hand.some((c) => c.suit === leadSuit);
 
@@ -901,6 +943,7 @@ function renderHand(state) {
     g.turnSeq,
     canPlay ? 1 : 0,
     ask ? `${ask.askerId}>${ask.targetId}` : '-',
+    resolving ? (g.resolving.kind || 'r') : '-',
     leadSuit || '-',
     hand.map((c) => c.id).join(','),
   ].join('_');
@@ -931,7 +974,8 @@ function renderHand(state) {
       reason = ask.targetId === me.id
         ? 'Answer the last-card request first.'
         : 'Waiting for the last-card request to be answered.';
-    } else if (!isMyTurn) reason = 'Wait for your turn.';
+    } else if (resolving) reason = 'The trick is settling \u2014 hang on.';
+    else if (!isMyTurn) reason = 'Wait for your turn.';
     else if (hasLead && card.suit !== leadSuit) reason = `Follow ${SUIT_NAMES[leadSuit]}.`;
     const label = `${cardLabel(card)}${legal ? '. Swipe up to play.' : ` \u2014 ${reason}`}`;
     return `<button type="button" class="hand-card ${legal ? 'legal' : 'illegal'}${selected ? ' selected' : ''}" draggable="false" data-card-id="${esc(card.id)}" data-legal="${legal ? 'true' : 'false'}"${legal ? '' : ` data-reason="${esc(reason)}"`} aria-label="${esc(label)}" aria-pressed="${selected ? 'true' : 'false'}">${cardSVG(card)}</button>`;
@@ -960,6 +1004,20 @@ function updateTurnStatus(state) {
     } else {
       text = `${nameOf(ask.askerId)} asked ${nameOf(ask.targetId)} for their last card\u2026`;
       cls += ' ask-hint';
+    }
+  } else if (g.resolving) {
+    // The final card of a trick stays on show for a beat before the pile is
+    // discarded (or picked up after a Faahhhh!).
+    if (g.resolving.kind === 'tochoo') {
+      text = g.resolving.pickerId
+        ? `Faahhhh! ${nameOf(g.resolving.pickerId)} picks up the pile`
+        : 'Faahhhh! Pile discarded';
+      cls += ' cut-hint';
+    } else {
+      text = g.resolving.winnerId
+        ? `Trick complete \u2014 ${nameOf(g.resolving.winnerId)} takes it`
+        : 'Trick complete';
+      cls += ' settling';
     }
   } else if (me.safe) {
     text = `You\u2019re SAFE${me.place ? ` \u2014 ${ordinal(me.place)} place` : ''} \u2014 sit back and watch the chaos`;
@@ -1022,7 +1080,7 @@ function renderAsk(state) {
   }
   if (!isTarget) app.askAnswerPending = false;
 
-  const targetId = me && g.phase === 'playing' && !ask ? me.askTargetId : null;
+  const targetId = me && g.phase === 'playing' && !ask && !g.resolving ? me.askTargetId : null;
   const canAsk = Boolean(targetId && g.turnPlayerId === me.id && !me.safe);
   els.btnAsk.classList.toggle('hidden', !canAsk);
   if (canAsk) {
@@ -1334,6 +1392,190 @@ async function sendReaction(emoji) {
   if (!res.ok && res.error) showToast(res.error, 'warn', 1600);
 }
 
+// ---------------------------------------------------------------- voice packs
+
+function packAudioSrc(url) {
+  if (typeof url !== 'string' || !url) return '';
+  if (/^(?:https?:)?\/\//i.test(url) || url.startsWith('data:') || url.startsWith('blob:')) return url;
+  if (url.startsWith('/') && app.serverUrl) return `${app.serverUrl}${url}`;
+  return url;
+}
+
+function renderVoicePacks(state) {
+  if (!els.voicePacksList) return;
+  const packs = Array.isArray(state.voicePacks) ? state.voicePacks : [];
+  const key = packs.map((p) => `${p.id}:${p.name}`).join('|');
+  if (key === app.packsKey) return;
+  app.packsKey = key;
+  if (!packs.length) {
+    els.voicePacksList.innerHTML = '<div class="voicepacks-empty">No voice packs yet.</div>';
+    return;
+  }
+  els.voicePacksList.innerHTML = packs.map((p) => `
+    <button type="button" class="voicepack-btn" role="menuitem" data-pack-id="${esc(p.id)}" title="Play ${esc(p.name)}">
+      <span class="voicepack-ico" aria-hidden="true">\uD83D\uDD0A</span>
+      <span class="voicepack-name">${esc(p.name)}</span>
+    </button>`).join('');
+}
+
+function onVoicePack(data) {
+  if (!data || !data.pack || typeof data.pack.audioUrl !== 'string') return;
+  // Everyone in the room hears the clip; the mute button silences it.
+  Sound.playUrl(packAudioSrc(data.pack.audioUrl), { volume: 0.9 });
+
+  let anchor = null;
+  try {
+    anchor = document.querySelector(`#opponents [data-player-id="${cssEscape(data.playerId)}"] .avatar`);
+    if (!anchor) anchor = document.querySelector(`#me[data-player-id="${cssEscape(data.playerId)}"] .avatar`);
+  } catch { anchor = null; }
+  let x = window.innerWidth / 2;
+  let y = window.innerHeight * 0.28;
+  if (anchor) {
+    const r = anchor.getBoundingClientRect();
+    x = r.left + r.width / 2;
+    y = r.top;
+  }
+
+  const node = document.createElement('div');
+  node.className = 'float-reaction text voicepack-float';
+  node.textContent = `\uD83D\uDCE3 ${data.pack.name}`;
+  node.style.left = `${x}px`;
+  node.style.top = `${y}px`;
+  els.floatLayer.appendChild(node);
+
+  const drift = Math.random() * 30 - 15;
+  try {
+    const anim = node.animate([
+      { transform: 'translate(-50%,-50%) scale(.7)', opacity: 0 },
+      { transform: 'translate(-50%,-50%) scale(1.05)', opacity: 1, offset: 0.18 },
+      { transform: `translate(calc(-50% + ${drift}px), calc(-100% - 46px)) scale(1)`, opacity: 0 },
+    ], { duration: 1800, easing: 'cubic-bezier(.2,.8,.3,1)' });
+    anim.onfinish = () => node.remove();
+    anim.oncancel = () => node.remove();
+  } catch {
+    window.setTimeout(() => node.remove(), 1600);
+  }
+}
+
+async function sendVoicePack(packId) {
+  const now = Date.now();
+  if (now < app.packCooldown) return;
+  app.packCooldown = now + 900;
+  Sound.unlock();
+  closeVoicePacks();
+  const res = await emitAck('voicePack', { packId });
+  if (!res.ok && res.error) showToast(res.error, 'warn', 1600);
+}
+
+function setPackMessage(text, kind = '') {
+  if (!els.packFormMsg) return;
+  els.packFormMsg.textContent = text || '';
+  els.packFormMsg.className = `pack-msg${kind ? ` ${kind}` : ''}`;
+}
+
+function setPackFormOpen(open) {
+  app.packFormOpen = Boolean(open);
+  if (!els.packForm) return;
+  els.packForm.classList.toggle('hidden', !open);
+  if (els.btnPackAdd) {
+    els.btnPackAdd.setAttribute('aria-expanded', open ? 'true' : 'false');
+    els.btnPackAdd.classList.toggle('active', open);
+  }
+  if (open) {
+    // The key is remembered only after a successful upload on this browser.
+    if (!els.packKey.value && app.devKey) els.packKey.value = app.devKey;
+    setPackMessage('');
+    if (window.matchMedia('(pointer: fine)').matches && els.packName) els.packName.focus();
+  }
+}
+
+function closeVoicePacks() {
+  app.packsOpen = false;
+  if (els.voicePacksPanel) els.voicePacksPanel.classList.add('hidden');
+  if (els.btnVoicePacks) {
+    els.btnVoicePacks.setAttribute('aria-expanded', 'false');
+    els.btnVoicePacks.classList.remove('active');
+  }
+  setPackFormOpen(false);
+}
+
+function toggleVoicePacks() {
+  if (app.packsOpen) {
+    closeVoicePacks();
+    return;
+  }
+  if (!app.state || app.state.phase !== 'playing') return;
+  closeReactions();
+  app.packsOpen = true;
+  els.voicePacksPanel.classList.remove('hidden');
+  els.btnVoicePacks.setAttribute('aria-expanded', 'true');
+  els.btnVoicePacks.classList.add('active');
+  Sound.play('click');
+  renderVoicePacks(app.state);
+}
+
+async function submitVoicePack(event) {
+  event.preventDefault();
+  if (app.packSaving) return;
+  const name = (els.packName.value || '').trim();
+  const file = els.packFile.files && els.packFile.files[0];
+  const key = (els.packKey.value || '').trim();
+  if (!name) {
+    setPackMessage('Give the voice pack a name.', 'err');
+    els.packName.focus();
+    return;
+  }
+  if (!file) {
+    setPackMessage('Pick an audio clip to upload.', 'err');
+    return;
+  }
+  if (!key) {
+    setPackMessage('Enter the developer key.', 'err');
+    els.packKey.focus();
+    return;
+  }
+  if (file.size > 1024 * 1024) {
+    setPackMessage('Audio clips can be at most 1 MB.', 'err');
+    return;
+  }
+
+  app.packSaving = true;
+  const label = els.btnPackSave.textContent;
+  els.btnPackSave.disabled = true;
+  els.btnPackSave.textContent = 'Adding\u2026';
+  setPackMessage('Uploading\u2026');
+  try {
+    const base = app.serverUrl || '';
+    const res = await fetch(`${base}/api/voice-packs?name=${encodeURIComponent(name)}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': file.type || 'application/octet-stream',
+        'X-Dev-Token': key,
+      },
+      body: file,
+    });
+    let data = null;
+    try { data = await res.json(); } catch { data = null; }
+    if (!res.ok || !data || !data.ok) {
+      setPackMessage((data && data.error) || `Could not add the voice pack (${res.status}).`, 'err');
+      return;
+    }
+    app.devKey = key;
+    try { localStorage.setItem(DEV_KEY_KEY, key); } catch { /* ignore */ }
+    els.packName.value = '';
+    els.packFile.value = '';
+    app.packsKey = '';
+    setPackMessage(`Added \u201C${data.pack.name}\u201D.`, 'ok');
+    showToast(`Voice pack \u201C${data.pack.name}\u201D added.`, 'ok', 2000);
+  } catch {
+    setPackMessage('Could not reach the server. Try again.', 'err');
+  } finally {
+    app.packSaving = false;
+    els.btnPackSave.disabled = false;
+    els.btnPackSave.textContent = label;
+  }
+}
+
 // ---------------------------------------------------------------- event log
 
 function eventText(ev) {
@@ -1527,6 +1769,7 @@ function toggleReactions() {
     return;
   }
   if (!app.state || app.state.phase !== 'playing') return;
+  closeVoicePacks();
   app.reactionsOpen = true;
   els.reactionsBar.classList.remove('hidden');
   els.btnReactions.setAttribute('aria-expanded', 'true');
@@ -1866,17 +2109,30 @@ function bindGlobal() {
     closeReactions();
   });
 
+  els.btnVoicePacks.addEventListener('click', toggleVoicePacks);
+  els.voicePacksPanel.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-pack-id]');
+    if (!btn) return;
+    sendVoicePack(btn.dataset.packId);
+  });
+  els.btnPackAdd.addEventListener('click', () => setPackFormOpen(!app.packFormOpen));
+  els.packForm.addEventListener('submit', submitVoicePack);
+
   document.addEventListener('pointerdown', () => { Sound.unlock(); voice.unlock(); }, { once: true });
   document.addEventListener('pointerdown', () => voice.unlock());
   document.addEventListener('keydown', () => voice.unlock());
   window.addEventListener('pagehide', () => voice.leave());
   document.addEventListener('pointerdown', (e) => {
-    if (app.reactionsOpen && !e.target.closest('.reactions')) closeReactions();
+    if ((app.reactionsOpen || app.packsOpen) && !e.target.closest('.reactions')) {
+      closeReactions();
+      closeVoicePacks();
+    }
   });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if (app.logOpen) hideLog();
     if (app.reactionsOpen) closeReactions();
+    if (app.packsOpen) closeVoicePacks();
     if (app.selectedCardId) setSelectedCard(null);
   });
 
@@ -1907,6 +2163,10 @@ function init() {
   renderSoundButton();
   renderVoiceButton();
   renderHeroCards();
+  try {
+    const savedDev = localStorage.getItem(DEV_KEY_KEY);
+    if (savedDev) app.devKey = savedDev;
+  } catch { /* ignore */ }
 
   bindHome();
   bindLobby();

@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const path = require('path');
 const os = require('os');
 const http = require('http');
@@ -9,6 +10,11 @@ const { Server } = require('socket.io');
 const { RoomManager } = require('./roomManager');
 const { REACTIONS, MIN_PLAYERS } = require('./constants');
 const {
+  VoicePackStore,
+  sanitizePackName,
+  MAX_UPLOAD_BYTES,
+} = require('./voicePacks');
+const {
   sanitizeName,
   normalizeRoomCode,
   isValidRoomCode,
@@ -16,6 +22,10 @@ const {
 
 const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+const VOICE_PACKS_SEED_DIR = path.join(__dirname, '..', 'voice-packs');
+const VOICE_PACKS_DATA_DIR = process.env.VOICE_PACKS_DIR
+  ? path.resolve(process.env.VOICE_PACKS_DIR)
+  : path.join(__dirname, '..', 'data', 'voice-packs');
 const CORS_ORIGIN = (process.env.CORS_ORIGIN || '').trim();
 
 // Comma-separated allowlist in production (e.g. https://katthe.vercel.app).
@@ -49,8 +59,139 @@ app.use(
   }),
 );
 
+// -------------------------------------------------------------- voice packs
+// A voice pack is a named audio clip. Everyone in a room can play packs from
+// the catalog; only the developer (holder of the DEV_TOKEN secret) can add
+// one. Audio is served from disk; the catalog is part of every room state.
+
+const voicePackStore = new VoicePackStore({
+  seedDir: VOICE_PACKS_SEED_DIR,
+  dataDir: VOICE_PACKS_DATA_DIR,
+});
+
+const DEV_AUTH_WINDOW_MS = 10 * 60 * 1000;
+const DEV_AUTH_MAX_FAILURES = 10;
+const devAuthFailures = new Map();
+
+function devTokenConfigured() {
+  return Boolean(String(process.env.DEV_TOKEN || '').trim());
+}
+
+function isDevToken(supplied) {
+  const expected = String(process.env.DEV_TOKEN || '').trim();
+  if (!expected || typeof supplied !== 'string' || !supplied.trim()) return false;
+  const given = crypto.createHash('sha256').update(supplied.trim()).digest();
+  const wanted = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(given, wanted);
+}
+
+/** Gate an upload behind the developer key, with a per-IP failure lockout. */
+function devGate(req, res) {
+  const ip = req.ip || (req.socket && req.socket.remoteAddress) || 'unknown';
+  const now = Date.now();
+  const record = devAuthFailures.get(ip);
+  if (record && record.resetAt > now && record.count >= DEV_AUTH_MAX_FAILURES) {
+    res.status(429).json({ ok: false, error: 'Too many developer-key attempts. Try again in a few minutes.' });
+    return false;
+  }
+  if (!devTokenConfigured()) {
+    res.status(503).json({ ok: false, error: 'Adding voice packs is turned off on this server (set DEV_TOKEN).' });
+    return false;
+  }
+  if (!isDevToken(req.get('x-dev-token'))) {
+    const current = !record || record.resetAt <= now
+      ? { count: 0, resetAt: now + DEV_AUTH_WINDOW_MS }
+      : record;
+    current.count += 1;
+    devAuthFailures.set(ip, current);
+    if (devAuthFailures.size > 5000) devAuthFailures.clear();
+    res.status(403).json({ ok: false, error: 'Only the developer can add voice packs.' });
+    return false;
+  }
+  if (record) devAuthFailures.delete(ip);
+  return true;
+}
+
+/** CORS for the voice-pack API and audio when the frontend is cross-origin. */
+function voiceCors(req, res, next) {
+  const origin = req.headers.origin;
+  if (origin) {
+    const allowed = socketCorsOrigin();
+    if (allowed === true || (Array.isArray(allowed) && allowed.includes(origin))) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Dev-Token');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    }
+  }
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+}
+
+app.get('/api/voice-packs', voiceCors, (req, res) => {
+  res.json({ ok: true, packs: voicePackStore.list() });
+});
+
+app.post(
+  '/api/voice-packs',
+  voiceCors,
+  express.raw({ type: () => true, limit: MAX_UPLOAD_BYTES }),
+  (req, res) => {
+    if (!devGate(req, res)) return;
+    const name = sanitizePackName(typeof req.query.name === 'string' ? req.query.name : '');
+    if (!name) {
+      return res.status(400).json({ ok: false, error: 'Give the voice pack a name (1\u201328 characters).' });
+    }
+    const declared = String(req.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const result = voicePackStore.add({
+      name,
+      buffer: Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0),
+      declaredType: declared,
+    });
+    if (!result.ok) {
+      return res.status(result.status || 400).json({ ok: false, error: result.error });
+    }
+    roomManager.broadcastAll(); // every room sees the new pack right away
+    res.status(201).json({ ok: true, pack: result.pack });
+  },
+);
+
+app.get('/voice-packs/:id/audio', voiceCors, (req, res) => {
+  const audio = voicePackStore.resolveAudio(req.params.id);
+  if (!audio) return res.status(404).json({ ok: false, error: 'Voice pack not found.' });
+  res.sendFile(
+    audio.path,
+    {
+      headers: {
+        'Content-Type': audio.mime,
+        'Content-Disposition': 'inline',
+        'Cache-Control': 'public, max-age=31536000, immutable',
+      },
+    },
+    (err) => {
+      if (err && !res.headersSent) res.status(404).json({ ok: false, error: 'Voice pack not found.' });
+    },
+  );
+});
+
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err && (err.type === 'entity.too.large' || err.status === 413)) {
+    return res.status(413).json({ ok: false, error: 'Audio clips can be at most 1 MB.' });
+  }
+  if (err && err.type === 'entity.parse.failed') {
+    return res.status(400).json({ ok: false, error: 'Could not read the upload.' });
+  }
+  return res.status(500).json({ ok: false, error: 'Server error.' });
+});
+
 app.get('/healthz', (req, res) => {
-  res.json({ ok: true, rooms: roomManager.rooms.size, uptime: process.uptime() });
+  res.json({
+    ok: true,
+    rooms: roomManager.rooms.size,
+    uptime: process.uptime(),
+    voicePacks: voicePackStore.list().length,
+  });
 });
 
 app.get('*', (req, res) => {
@@ -65,7 +206,7 @@ const io = new Server(server, {
   maxHttpBufferSize: 64 * 1024,
 });
 
-const roomManager = new RoomManager(io);
+const roomManager = new RoomManager(io, { voicePackStore });
 
 // --------------------------------------------------------------- utilities
 
@@ -355,6 +496,33 @@ io.on('connection', (socket) => {
     ack(respond, { ok: true });
   });
 
+  socket.on('voicePack', (raw, respond) => {
+    const found = binding(socket);
+    if (!found) return ack(respond, { ok: false, error: 'You are not in a room.' });
+
+    const { room, player } = found;
+    if (room.phase !== 'playing' && room.phase !== 'ended') {
+      return ack(respond, { ok: false, error: 'Voice packs are available during a game.' });
+    }
+    if (!throttle(socket, 'voicePack', 900)) {
+      return ack(respond, { ok: false, error: 'Easy there!' });
+    }
+
+    const payload = payloadOf(raw);
+    const pack = voicePackStore.get(typeof payload.packId === 'string' ? payload.packId : '');
+    if (!pack) {
+      return ack(respond, { ok: false, error: 'That voice pack is not available.' });
+    }
+
+    io.to(room.code).emit('voicePack', {
+      playerId: player.id,
+      name: player.name,
+      pack: { id: pack.id, name: pack.name, audioUrl: `/voice-packs/${pack.id}/audio` },
+      ts: Date.now(),
+    });
+    ack(respond, { ok: true });
+  });
+
   socket.on('askLastCard', (raw, respond) => {
     const found = binding(socket);
     if (!found) return ack(respond, { ok: false, error: 'You are not in a room.' });
@@ -478,6 +646,9 @@ io.on('connection', (socket) => {
     if (!room.game || room.game.phase !== 'playing') {
       return ack(respond, { ok: false, error: 'The game is not running.' });
     }
+    if (room.game.resolving) {
+      return ack(respond, { ok: false, error: 'The trick is still settling.' });
+    }
 
     const currentId = room.game.turnPlayerId;
     const current = room.players.find((p) => p.id === currentId);
@@ -597,4 +768,4 @@ if (require.main === module) {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
-module.exports = { app, server, io, roomManager, start, stop };
+module.exports = { app, server, io, roomManager, voicePackStore, start, stop };
