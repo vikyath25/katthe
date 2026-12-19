@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#04120f" />
+  <meta name="description" content="Katthe — the classic Indian shedding card game. Play with friends in real time from anywhere." />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Katthe" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Katthe — The Card Game</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <div id="rotate-overlay" class="rotate-overlay" role="dialog" aria-label="Rotate your device">
+    <div class="rotate-box">
+      <div class="rotate-icon" aria-hidden="true">📱</div>
+      <h2>Rotate your device</h2>
+      <p>Katthe is played in landscape. Turn your phone sideways to join the table.</p>
+    </div>
+  </div>
+
+  <div id="app">
+    <header id="topbar" class="topbar hidden">
+      <div class="topbar-left">
+        <span class="brand-mini"><span aria-hidden="true">🫏</span> KATTHE</span>
+        <button id="btn-room-chip" class="room-chip" type="button" title="Copy room code">
+          <span class="room-chip-label">ROOM</span>
+          <span id="room-code-text" class="room-chip-code">-----</span>
+          <span class="room-chip-copy" aria-hidden="true">⧉</span>
+        </button>
+      </div>
+      <div class="topbar-right">
+        <button id="btn-voice" class="icon-btn voice-btn" type="button" title="Join voice chat" aria-label="Join voice chat" aria-pressed="false">🎤</button>
+        <button id="btn-log" class="icon-btn" type="button" title="Activity log" aria-label="Activity log">📜</button>
+        <button id="btn-sound" class="icon-btn" type="button" title="Toggle sound" aria-label="Toggle sound">🔊</button>
+        <button id="btn-leave" class="btn btn-ghost btn-small" type="button">Leave</button>
+      </div>
+    </header>
+
+    <main id="main">
+      <section id="screen-home" class="screen screen-home active">
+        <div class="home-wrap">
+          <div class="home-hero">
+            <div class="hero-badge">CLASSIC INDIAN SHEDDING GAME</div>
+            <h1 class="hero-title">KATTHE<span class="hero-dot">.</span></h1>
+            <p class="hero-tag">
+              Also known as <b>Bhabhi</b> &amp; <b>Gadha</b>. Shed your cards, dodge the pile,
+              and don't be the last one holding a hand.
+            </p>
+            <div id="hero-cards" class="hero-cards" aria-hidden="true"></div>
+            <div class="hero-facts">
+              <span>2+ players</span><span>No limit</span><span>Play from anywhere</span>
+            </div>
+          </div>
+
+          <div class="home-panel glass">
+            <label class="field" for="input-name">
+              <span class="field-label">Your display name</span>
+              <input id="input-name" class="input" type="text" maxlength="18" placeholder="e.g. Ravi" autocomplete="nickname" spellcheck="false" />
+            </label>
+
+            <button id="btn-create" class="btn btn-primary btn-big" type="button">Create Room</button>
+
+            <div class="or-divider"><span>or join with a code</span></div>
+
+            <form id="form-join" class="join-row" autocomplete="off">
+              <input id="input-code" class="input code-input" type="text" maxlength="5" placeholder="K9X2P" inputmode="latin" autocapitalize="characters" spellcheck="false" aria-label="Room code" />
+              <button id="btn-join" class="btn btn-secondary" type="submit">Join Room</button>
+            </form>
+
+            <p id="home-error" class="form-error" role="alert"></p>
+
+            <details class="rules">
+              <summary>How to play</summary>
+              <ul>
+                <li>Every game opens with the <b>Ace of Spades</b>: its holder plays it automatically, then the next seat follows.</li>
+                <li>Follow the leading suit if you can. If you can't, you're void — an off-suit card is a <b>Faahhhh!</b>.</li>
+                <li>A Faahhhh! ends the trick at once. The highest card of the leading suit picks up the whole pile.</li>
+                <li>Empty your hand to become <b>SAFE</b> — first to finish takes 1st place, then 2nd, 3rd… The last player still holding cards is the <b>KATTHE</b>.</li>
+                <li>On your turn, if the next player has only <b>one card</b> left, you can ask for it. They choose: hand it over and finish safe, or keep it and play on.</li>
+              </ul>
+            </details>
+          </div>
+        </div>
+      </section>
+      <section id="screen-lobby" class="screen screen-lobby">
+        <div class="lobby-wrap">
+          <div class="lobby-main glass">
+            <div class="lobby-head">
+              <div>
+                <div class="eyebrow">ROOM CODE</div>
+                <button id="lobby-code" class="lobby-code" type="button" title="Copy room code">
+                  <span id="lobby-code-text">-----</span>
+                  <span class="copy-ico" aria-hidden="true">⧉</span>
+                </button>
+              </div>
+              <button id="btn-copy-link" class="btn btn-ghost btn-small" type="button">Copy invite link</button>
+            </div>
+
+            <div class="lobby-players-head">
+              <span>Players</span>
+              <span id="lobby-count" class="pill">1</span>
+            </div>
+            <div id="lobby-players" class="lobby-players"></div>
+            <p id="lobby-hint" class="muted small">Share the code. At least 2 players are needed to start.</p>
+          </div>
+
+          <div class="lobby-side glass">
+            <div class="side-head">
+              <h2>Table Settings</h2>
+              <span id="lobby-host-tag" class="tag">Host only</span>
+            </div>
+
+            <div id="settings-form" class="settings">
+              <label class="setting-row" for="set-timer">
+                <span><b>Turn timer</b><small>Auto-plays a random legal card if someone goes AFK.</small></span>
+                <select id="set-timer" class="select">
+                  <option value="0">Off</option>
+                  <option value="15">15s</option>
+                  <option value="30">30s</option>
+                </select>
+              </label>
+
+              <label class="setting-row" for="set-first-safe">
+                <span><b>First-trick safety</b><small>No Faahhhh! penalty on the very first trick. Void players discard safely.</small></span>
+                <input id="set-first-safe" class="switch" type="checkbox" />
+              </label>
+
+              <label class="setting-row" for="set-decks">
+                <span><b>Decks</b><small>Auto scales with the player count so everyone gets a hand.</small></span>
+                <select id="set-decks" class="select">
+                  <option value="auto">Auto</option>
+                  <option value="1">1 deck</option>
+                  <option value="2">2 decks</option>
+                  <option value="3">3 decks</option>
+                  <option value="4">4 decks</option>
+                  <option value="5">5 decks</option>
+                  <option value="6">6 decks</option>
+                </select>
+              </label>
+
+              <label class="setting-row" for="set-tochoo-lead">
+                <span><b>Faahhhh! leader</b><small>Who leads the next trick after a cut?</small></span>
+                <select id="set-tochoo-lead" class="select">
+                  <option value="picker">Picker (spec)</option>
+                  <option value="thrower">Thrower (classic)</option>
+                </select>
+              </label>
+            </div>
+
+            <button id="btn-start" class="btn btn-primary btn-big btn-start" type="button">Start Game</button>
+            <p id="start-hint" class="muted small">Waiting for at least 2 players…</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="screen-game" class="screen screen-game">
+        <div class="table-wrap">
+          <div class="table-felt">
+            <div id="opponents" class="opponents"></div>
+
+            <div id="table-center" class="table-center">
+              <div id="lead-suit" class="lead-suit"></div>
+              <div id="trick-cards" class="trick-cards"></div>
+              <div id="table-meta" class="table-meta"></div>
+            </div>
+
+            <div id="me" class="me"></div>
+            <div id="pile" class="pile"></div>
+          </div>
+        </div>
+
+        <div id="hand-bar" class="hand-bar">
+          <div class="hand-top">
+            <div id="turn-status" class="turn-status">Waiting…</div>
+            <div id="turn-timer" class="turn-timer hidden">
+              <div class="turn-timer-track"><div id="turn-timer-fill" class="turn-timer-fill"></div></div>
+              <span id="turn-timer-text" class="turn-timer-text">0.0s</span>
+            </div>
+            <div class="reactions">
+              <button id="btn-ask" class="ask-pill hidden" type="button">Ask for last card</button>
+              <button id="btn-reactions" class="icon-btn reactions-toggle" type="button" title="Send a reaction" aria-label="Send a reaction" aria-haspopup="menu" aria-expanded="false">😀</button>
+              <div id="reactions-bar" class="reactions-bar hidden" role="menu" aria-label="Reactions"></div>
+            </div>
+          </div>
+          <div id="hand" class="hand"></div>
+        </div>
+
+        <button id="btn-skip" class="btn btn-warn btn-small skip-btn hidden" type="button">Skip offline turn</button>
+      </section>
+
+      <section id="screen-donkey" class="screen screen-donkey">
+        <div id="donkey-burst" class="donkey-burst" aria-hidden="true"></div>
+        <div class="donkey-card glass">
+          <div id="donkey-emoji" class="donkey-emoji" aria-hidden="true">🫏</div>
+          <div class="eyebrow">THE TITLE NOBODY WANTS</div>
+          <h2 id="donkey-title" class="donkey-title">…</h2>
+          <p id="donkey-sub" class="donkey-sub">Last one left holding cards.</p>
+          <div id="donkey-escaped" class="escape-list"></div>
+          <div class="donkey-actions">
+            <button id="btn-rematch" class="btn btn-primary" type="button">Play Again</button>
+            <button id="btn-to-lobby" class="btn btn-ghost" type="button">Back to Lobby</button>
+            <button id="btn-donkey-leave" class="btn btn-ghost" type="button">Leave</button>
+          </div>
+          <p id="donkey-wait" class="muted small"></p>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <div id="ask-overlay" class="ask-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="ask-title" aria-describedby="ask-sub">
+    <div class="ask-card glass">
+      <div class="ask-emoji" aria-hidden="true">🃏</div>
+      <div class="eyebrow">LAST CARD REQUEST</div>
+      <h2 id="ask-title" class="ask-title">Someone wants your last card!</h2>
+      <p id="ask-sub" class="ask-sub">Give it up and you finish <b>SAFE</b> right now. Keep it and you play it on your turn.</p>
+      <div class="ask-actions">
+        <button id="btn-ask-give" class="btn btn-primary" type="button">Give it — I'm safe!</button>
+        <button id="btn-ask-keep" class="btn btn-ghost" type="button">Keep it &amp; play</button>
+      </div>
+      <div class="ask-count" aria-hidden="true"><div id="ask-count-fill" class="ask-count-fill"></div></div>
+      <p id="ask-count-text" class="ask-count-text muted small"></p>
+    </div>
+  </div>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <div id="banner" class="banner" aria-live="assertive"></div>
+  <div id="float-layer" class="float-layer" aria-hidden="true"></div>
+  <div id="voice-layer" class="voice-layer" aria-hidden="true"></div>
+
+  <div id="log-drawer" class="log-drawer hidden" aria-label="Activity log">
+    <div class="log-head"><span>Table activity</span><button id="btn-log-close" class="log-close" type="button" aria-label="Close log">✕</button></div>
+    <div id="log-list" class="log-list"></div>
+  </div>
+
+  <div id="net-overlay" class="net-overlay hidden">
+    <div class="net-box">
+      <div class="spinner" aria-hidden="true"></div>
+      <p id="net-text">Reconnecting…</p>
+    </div>
+  </div>
+
+  <script src="/config.js"></script>
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>

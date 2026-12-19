@@ -1,0 +1,18 @@
+{
+  "name": "Katthe — The Card Game",
+  "short_name": "Katthe",
+  "description": "The classic Indian shedding card game. Play with friends in real time from anywhere.",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#04120f",
+  "theme_color": "#04120f",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

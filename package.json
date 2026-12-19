@@ -1,0 +1,23 @@
+{
+  "name": "katthe-card-game",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Katthe — real-time multiplayer Indian shedding card game (Bhabhi / Gadha) with a server-authoritative engine.",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "build": "node scripts/build-config.js",
+    "test": "node --test tests/"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "socket.io": "^4.8.1"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.1"
+  }
+}
